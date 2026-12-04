@@ -129,6 +129,25 @@ await dime.transactions.void('000010', 'CC', 123456)
 const txn = await dime.transactions.show('000010', { transaction_info_id: 123456 })
 ```
 
+#### Where a gift went, and what it cost
+
+```ts
+txn.items // one DesignationPart per fund: .item (id, name), .amount
+txn.item?.name // the fund, when the gift went to exactly one
+txn.campaign?.name // the campaign it came through
+txn.parentTransactionNumber // on a refund or return, the gift it reverses
+
+// Undefined until the nightly settlement prices the transaction:
+txn.discountFee
+txn.perTransFee
+txn.netAmount // what reached the merchant
+txn.grossAmount // the same as amount
+txn.coverProcessingAmount // the part of gross the payer added to cover the fee
+```
+
+Refunds, returns, their fees and chargebacks name no fund or campaign: read them through the gift.
+Each part's `amount` leaves out any fee the payer covered, so the parts add up to the gift.
+
 #### Authorize and capture
 
 `authorize()` places a hold on a card without moving money; `capture()` collects it. The returned

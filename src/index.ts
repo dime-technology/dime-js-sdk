@@ -4,6 +4,7 @@ export { CursorPage } from './pagination/cursor-page.js'
 
 // Data objects
 export { Transaction } from './data-objects/transaction.js'
+export { Designation, DesignationPart } from './data-objects/designation.js'
 export { TransactionAddress } from './data-objects/transaction-address.js'
 export { Customer } from './data-objects/customer.js'
 export { PaymentMethod } from './data-objects/payment-method.js'
