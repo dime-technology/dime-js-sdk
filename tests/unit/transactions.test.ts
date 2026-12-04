@@ -296,3 +296,77 @@ describe('Transactions authorize and capture', () => {
     expect(sentBody(calls)).toEqual({ data: { sid: '000010', transaction_id: '1234567890' } })
   })
 })
+
+describe('Transaction designation and settlement fields', () => {
+  it('reads where a gift went and what it cost', async () => {
+    const { client } = fakeClient([
+      txnResponse({
+        transaction_info_id: '912345678',
+        amount: '103.3000',
+        item: null,
+        items: [
+          { item: { id: 12, name: 'Building Fund' }, amount: '60.00' },
+          { item: { id: 14, name: 'Missions' }, amount: '40.00' },
+        ],
+        campaign: { id: 3, name: 'Spring Appeal' },
+        recurring_payment_id: 881,
+        parent_transaction_number: null,
+        gross_amount: '103.3000',
+        discount_fee: '3.2000',
+        per_trans_fee: '0.1000',
+        net_amount: '100.0000',
+        cover_processing_amount: '3.3000',
+      }),
+    ])
+
+    const txn = await client.transactions.show('000010', { transaction_info_id: 912345678 })
+
+    expect(txn.item).toBeUndefined()
+    expect(txn.items).toHaveLength(2)
+    expect(txn.items[0]?.item?.name).toBe('Building Fund')
+    expect(txn.items[1]?.item?.id).toBe(14)
+    expect(txn.items[1]?.amount).toBe('40.00')
+    expect(txn.campaign?.name).toBe('Spring Appeal')
+    expect(txn.recurringPaymentId).toBe(881)
+    expect(txn.grossAmount).toBe('103.3000')
+    expect(txn.discountFee).toBe('3.2000')
+    expect(txn.perTransFee).toBe('0.1000')
+    expect(txn.netAmount).toBe('100.0000')
+    expect(txn.coverProcessingAmount).toBe('3.3000')
+  })
+
+  it('reads a refund through the gift it reverses', async () => {
+    const { client } = fakeClient([
+      txnResponse({
+        pending: true,
+        item: null,
+        items: [],
+        campaign: null,
+        parent_transaction_number: '1078398375',
+        gross_amount: '25.0000',
+        discount_fee: null,
+        net_amount: null,
+      }),
+    ])
+
+    const refund = await client.transactions.show('000010', { transaction_info_id: 1 })
+
+    expect(refund.item).toBeUndefined()
+    expect(refund.items).toEqual([])
+    expect(refund.campaign).toBeUndefined()
+    expect(refund.parentTransactionNumber).toBe('1078398375')
+    expect(refund.discountFee).toBeUndefined()
+    expect(refund.netAmount).toBeUndefined()
+  })
+
+  it('defaults the newer fields when a server does not send them', async () => {
+    const { client } = fakeClient([txnResponse()])
+
+    const txn = await client.transactions.show('000010', { transaction_info_id: 1 })
+
+    expect(txn.items).toEqual([])
+    expect(txn.item).toBeUndefined()
+    expect(txn.recurringPaymentId).toBeUndefined()
+    expect(txn.grossAmount).toBeUndefined()
+  })
+})
