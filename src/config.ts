@@ -1,5 +1,5 @@
 export const DEFAULT_BASE_URL = 'https://app.dimepayments.com'
-export const VERSION = '1.9.0'
+export const VERSION = '1.10.0'
 
 export interface ConfigOptions {
   /** Sanctum personal access token (sent as Bearer). */
@@ -12,6 +12,15 @@ export interface ConfigOptions {
   maxRetries?: number
   /** Base seconds for exponential backoff. Default 0.5. */
   retryBaseDelay?: number
+  /**
+   * How many times to retry a payment processor outage (HTTP 503, code
+   * `processor_unreachable`: nothing was sent). Default 0, which throws
+   * `ProcessorUnreachableException` straight away. When above 0 the SDK waits
+   * for `Retry-After` (at most 60s), resends the same `Idempotency-Key`, and
+   * adds a generated key to any POST/PATCH that has none. A processor that
+   * gave no answer (502/504, `processor_no_answer`) is never retried.
+   */
+  maxProcessorRetries?: number
   /** Custom fetch implementation — inject a mock in tests. */
   fetch?: typeof globalThis.fetch
   /** Custom sleep implementation — inject a no-op in tests to skip delays. */
@@ -24,6 +33,7 @@ export class Config {
   readonly timeout: number
   readonly maxRetries: number
   readonly retryBaseDelay: number
+  readonly maxProcessorRetries: number
   readonly fetch?: typeof globalThis.fetch
   readonly sleep?: (ms: number) => Promise<void>
 
@@ -34,12 +44,14 @@ export class Config {
       this.timeout = 30
       this.maxRetries = 2
       this.retryBaseDelay = 0.5
+      this.maxProcessorRetries = 0
     } else {
       this.token = options.token
       this.baseUrl = options.baseUrl ?? DEFAULT_BASE_URL
       this.timeout = options.timeout ?? 30
       this.maxRetries = options.maxRetries ?? 2
       this.retryBaseDelay = options.retryBaseDelay ?? 0.5
+      this.maxProcessorRetries = options.maxProcessorRetries ?? 0
       this.fetch = options.fetch
       this.sleep = options.sleep
     }

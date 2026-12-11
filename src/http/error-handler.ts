@@ -4,6 +4,8 @@ import {
   IdempotencyException,
   NotFoundException,
   PermissionDeniedException,
+  ProcessorNoAnswerException,
+  ProcessorUnreachableException,
   RateLimitException,
   ServerException,
   ValidationException,
@@ -50,6 +52,22 @@ function extractMessage(body: Raw): string | undefined {
   return undefined
 }
 
+/** `data.code` on a processor outage: nothing was sent; safe to retry. */
+export const PROCESSOR_UNREACHABLE = 'processor_unreachable'
+
+/** `data.code` when the processor gave no answer: the request may have gone through. */
+export const PROCESSOR_NO_ANSWER = 'processor_no_answer'
+
+/** The `data.code` an error body carries, if any. */
+export function errorCodeOf(body: Raw): string | undefined {
+  const data = body['data']
+  if (data === null || data === undefined || typeof data !== 'object' || Array.isArray(data)) {
+    return undefined
+  }
+  const code = (data as Raw)['code']
+  return typeof code === 'string' ? code : undefined
+}
+
 function firstMessage(errors: Record<string, string[]>): string | undefined {
   for (const messages of Object.values(errors)) {
     if (messages.length > 0) return messages[0]
@@ -81,6 +99,17 @@ export function handleError(status: number, body: Raw, retryAfter?: number): nev
   if (status === 403) throw new PermissionDeniedException(message, status, body)
   if (status === 404) throw new NotFoundException(message, status, body)
   if (status === 429) throw new RateLimitException(message, retryAfter, status, body)
+
+  // Matched on the code as well as the status: a bare 502/503/504 (an older
+  // API, a gateway in front of it) stays a ServerException.
+  const code = errorCodeOf(body)
+  if (status === 503 && code === PROCESSOR_UNREACHABLE) {
+    throw new ProcessorUnreachableException(message, retryAfter, status, body)
+  }
+  if ((status === 502 || status === 504) && code === PROCESSOR_NO_ANSWER) {
+    throw new ProcessorNoAnswerException(message, status, body)
+  }
+
   if (status >= 500) throw new ServerException(message, status, body)
   throw new ApiException(message, status, body)
 }

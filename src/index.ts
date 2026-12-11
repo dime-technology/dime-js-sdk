@@ -60,5 +60,7 @@ export {
   PermissionDeniedException,
   NotFoundException,
   ServerException,
+  ProcessorUnreachableException,
+  ProcessorNoAnswerException,
   ConnectionException,
 } from './exceptions/index.js'
