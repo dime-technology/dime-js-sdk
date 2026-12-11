@@ -1,8 +1,17 @@
 import { Config, VERSION } from '../config.js'
 import { ConnectionException } from '../exceptions/index.js'
-import { handleError } from './error-handler.js'
+import { newIdempotencyKey } from '../support/idempotency-key.js'
+import {
+  errorCodeOf,
+  handleError,
+  PROCESSOR_NO_ANSWER,
+  PROCESSOR_UNREACHABLE,
+} from './error-handler.js'
 
 type Raw = Record<string, unknown>
+
+/** The longest the SDK waits before retrying a processor outage, in seconds. */
+export const PROCESSOR_RETRY_MAX_WAIT = 60
 
 export interface MultipartFile {
   /** The form field name, e.g. `files[]`. */
@@ -30,7 +39,8 @@ export class Transport {
    * body is sent; every other method sends the envelope as a JSON body.
    *
    * `headers` are added to this request only, and resent unchanged on every
-   * automatic retry of it.
+   * automatic retry of it. With `maxProcessorRetries` on, a POST/PATCH without
+   * an `Idempotency-Key` gets a generated one, so a retry can never charge twice.
    */
   async request(
     method: string,
@@ -51,7 +61,7 @@ export class Transport {
     }
 
     const sendBody = !bodyless && Object.keys(body).length > 0
-    const requestHeaders = { ...this.headers(), ...headers }
+    const requestHeaders = this.withIdempotencyKey(method, { ...this.headers(), ...headers })
     // Only advertise a JSON body when we actually send one; otherwise the API
     // tries to parse the empty body and rejects the request with "Invalid JSON".
     if (sendBody) requestHeaders['Content-Type'] = 'application/json'
@@ -89,7 +99,27 @@ export class Transport {
       form.append(file.field, file.content, file.filename)
     }
 
-    return this.attempt(url, { method, headers: this.headers(), body: form }, 0)
+    const headers = this.withIdempotencyKey(method, this.headers())
+
+    return this.attempt(url, { method, headers, body: form }, 0)
+  }
+
+  /**
+   * A processor-outage retry resends the request, so a write must carry an
+   * `Idempotency-Key` from its first attempt. Only added when those retries
+   * are on; a caller's own key (any header case) is kept as it is.
+   */
+  private withIdempotencyKey(
+    method: string,
+    headers: Record<string, string>,
+  ): Record<string, string> {
+    const write = method.toUpperCase() === 'POST' || method.toUpperCase() === 'PATCH'
+    const hasKey = Object.keys(headers).some((name) => name.toLowerCase() === 'idempotency-key')
+
+    if (this.config.maxProcessorRetries > 0 && write && !hasKey) {
+      return { ...headers, 'Idempotency-Key': newIdempotencyKey() }
+    }
+    return headers
   }
 
   private headers(): Record<string, string> {
@@ -100,7 +130,16 @@ export class Transport {
     }
   }
 
-  private async attempt(url: string, init: RequestInit, attempt: number): Promise<Raw> {
+  /**
+   * `attempt` counts the generic retries (`maxRetries`), `processorAttempt`
+   * the processor-outage ones (`maxProcessorRetries`); each has its own cap.
+   */
+  private async attempt(
+    url: string,
+    init: RequestInit,
+    attempt: number,
+    processorAttempt = 0,
+  ): Promise<Raw> {
     let response: Response
 
     try {
@@ -119,24 +158,39 @@ export class Transport {
 
       if (attempt < this.config.maxRetries) {
         await this.sleep(attempt, undefined)
-        return this.attempt(url, init, attempt + 1)
+        return this.attempt(url, init, attempt + 1, processorAttempt)
       }
 
       throw new ConnectionException(label, undefined, {}, err instanceof Error ? err : undefined)
     }
 
     const status = response.status
+    const retryAfter = parseRetryAfter(response)
+    const decoded = await decode(response)
+    const code = status >= 500 ? errorCodeOf(decoded) : undefined
 
-    if ((status === 429 || status >= 500) && attempt < this.config.maxRetries) {
-      const retryAfter = parseRetryAfter(response)
+    if (code === PROCESSOR_UNREACHABLE || code === PROCESSOR_NO_ANSWER) {
+      // A processor outage stays out of the generic retries. Only the 503
+      // (nothing was sent) is retried, and only when the caller opted in; a
+      // processor that gave no answer may have taken the payment, so it never is.
+      if (
+        status === 503 &&
+        code === PROCESSOR_UNREACHABLE &&
+        processorAttempt < this.config.maxProcessorRetries
+      ) {
+        await this.sleep(
+          processorAttempt,
+          retryAfter !== undefined ? Math.min(retryAfter, PROCESSOR_RETRY_MAX_WAIT) : undefined,
+        )
+        return this.attempt(url, init, attempt, processorAttempt + 1)
+      }
+    } else if ((status === 429 || status >= 500) && attempt < this.config.maxRetries) {
       await this.sleep(attempt, retryAfter)
-      return this.attempt(url, init, attempt + 1)
+      return this.attempt(url, init, attempt + 1, processorAttempt)
     }
 
-    const decoded = await decode(response)
-
     if (status < 200 || status >= 300) {
-      handleError(status, decoded, parseRetryAfter(response))
+      handleError(status, decoded, retryAfter)
     }
 
     return decoded

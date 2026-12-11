@@ -53,6 +53,7 @@ const dime = new Client(
     timeout: 30, // seconds
     maxRetries: 2, // retries 429 / 5xx / network errors with backoff
     retryBaseDelay: 0.5,
+    maxProcessorRetries: 0, // opt in to retrying payment processor outages (see below)
   }),
 )
 ```
@@ -60,7 +61,9 @@ const dime = new Client(
 The SDK sends `Authorization: Bearer <token>` and JSON headers on every request. Transient
 failures (HTTP 429 and 5xx, network errors) are retried with exponential backoff, honoring the
 `Retry-After` header when present. Charges, authorizations, captures, refunds and voids carry an
-[`Idempotency-Key`](#idempotency-keys), so those retries never charge or refund twice.
+[`Idempotency-Key`](#idempotency-keys), so those retries never charge or refund twice. A payment
+processor outage is handled apart from these; see
+[Processor outages and retries](#processor-outages-and-retries).
 
 ## Resources
 
@@ -613,18 +616,75 @@ try {
 }
 ```
 
-| Exception                   | When                                           |
-| --------------------------- | ---------------------------------------------- |
-| `ValidationException`       | HTTP 400/422 with field errors                 |
-| `AuthenticationException`   | HTTP 401 (missing/invalid token)               |
-| `PermissionDeniedException` | HTTP 403 (belongs-to-company guard)            |
-| `NotFoundException`         | HTTP 404                                       |
-| `RateLimitException`        | HTTP 429 (carries `Retry-After`)               |
-| `ServerException`           | HTTP 5xx                                       |
-| `ConnectionException`       | No HTTP response (DNS, timeout, network error) |
-| `IdempotencyException`      | HTTP 409/422 refusing an `Idempotency-Key`     |
-| `CaptureException`          | A refused capture; `errorCode` says why        |
-| `ApiException`              | Any other non-2xx                              |
+| Exception                       | When                                                                     |
+| ------------------------------- | ------------------------------------------------------------------------ |
+| `ValidationException`           | HTTP 400/422 with field errors                                           |
+| `AuthenticationException`       | HTTP 401 (missing/invalid token)                                         |
+| `PermissionDeniedException`     | HTTP 403 (belongs-to-company guard)                                      |
+| `NotFoundException`             | HTTP 404                                                                 |
+| `RateLimitException`            | HTTP 429 (carries `Retry-After`)                                         |
+| `ProcessorUnreachableException` | HTTP 503, payment processor unreachable; nothing was sent                |
+| `ProcessorNoAnswerException`    | HTTP 502/504, payment processor gave no answer; it may have gone through |
+| `ServerException`               | Any other HTTP 5xx (the two above extend it)                             |
+| `ConnectionException`           | No HTTP response (DNS, timeout, network error)                           |
+| `IdempotencyException`          | HTTP 409/422 refusing an `Idempotency-Key`                               |
+| `CaptureException`              | A refused capture; `errorCode` says why                                  |
+| `ApiException`                  | Any other non-2xx                                                        |
+
+Every exception also carries `errorCode` (`getErrorCode()`), the machine-readable `data.code` the
+API sent, and `retryable` (`isRetryable()`), true only when the API said the same request may be
+sent again. Both are empty (`undefined` / `false`) when the API sent neither, as older servers do.
+
+### Processor outages and retries
+
+When the payment processor cannot be reached or does not answer, charge, refund, void and other
+calls that go to it fail in one of two ways, and they need opposite handling:
+
+- **`ProcessorUnreachableException`** (HTTP 503, `errorCode` `processor_unreachable`,
+  `retryable` true): **nothing was sent**. It is safe to send the same request again, with the same
+  `Idempotency-Key`. `getRetryAfter()` is how many seconds the API asked you to wait.
+- **`ProcessorNoAnswerException`** (HTTP 504 after a timeout, or 502, `errorCode`
+  `processor_no_answer`, `retryable` false): the request **may have gone through**. Check the
+  transaction (`transactions.list` / `transactions.show`) before retrying. Retrying with the same
+  key only replays this answer; retrying with a new key can charge or refund twice.
+
+By default the SDK retries neither, and throws straight away. To have it retry the 503 for you, set
+`maxProcessorRetries`:
+
+```ts
+const dime = new Client(new Config({ token: 'your-api-token', maxProcessorRetries: 2 }))
+```
+
+With it on, the SDK waits for `Retry-After` (at most 60 seconds) between attempts, sends the
+**same `Idempotency-Key`** on every attempt, and gives up after `maxProcessorRetries` retries by
+throwing the last `ProcessorUnreachableException`. Any POST or PATCH that carries no key gets a
+generated one before its first attempt, so a retry can never charge twice. These retries are
+counted apart from `maxRetries`, which no longer applies to either processor response. A
+`ProcessorNoAnswerException` is never retried, whatever the settings.
+
+Each attempt can block for up to 60 seconds, so keep `maxProcessorRetries` low where a person is
+waiting (a checkout page), and handle `ProcessorUnreachableException` yourself there instead:
+
+```ts
+try {
+  await dime.transactions.chargeCard(
+    '000010',
+    { amount: '49.99', token: 'tok_abc123' },
+    { idempotencyKey: `order-${order.id}` },
+  )
+} catch (e) {
+  if (e instanceof ProcessorUnreachableException) {
+    // Nothing was charged. Ask the customer to try again shortly (reuse the same key).
+  } else if (e instanceof ProcessorNoAnswerException) {
+    // Unknown outcome. Look the payment up before charging again.
+  } else {
+    throw e
+  }
+}
+```
+
+A 502, 503 or 504 without one of these codes (an older API, or a gateway in front of it) stays a
+`ServerException` and is retried under `maxRetries` as before.
 
 ## Notes
 

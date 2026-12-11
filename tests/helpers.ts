@@ -1,5 +1,5 @@
 import { Client } from '../src/client.js'
-import { Config } from '../src/config.js'
+import { Config, type ConfigOptions } from '../src/config.js'
 
 export type MockResponse = { status: number; body: unknown; headers?: Record<string, string> }
 export type Call = { url: string; method: string; body: unknown; headers: Record<string, string> }
@@ -48,13 +48,17 @@ export function createMockFetch(responses: MockResponse[]) {
   return { mockFetch, calls }
 }
 
-export function fakeClient(responses: MockResponse[]) {
+export function fakeClient(
+  responses: MockResponse[],
+  options: Omit<ConfigOptions, 'token' | 'fetch'> = {},
+) {
   const { mockFetch, calls } = createMockFetch(responses)
   const client = new Client(
     new Config({
       token: 'test-token',
       fetch: mockFetch as unknown as typeof globalThis.fetch,
       sleep: () => Promise.resolve(),
+      ...options,
     }),
   )
   return { client, calls }
