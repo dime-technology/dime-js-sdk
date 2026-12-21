@@ -2,6 +2,18 @@ import { arrString } from '../support/arr.js'
 
 type Raw = Record<string, unknown>
 
+/**
+ * A customer as returned by the customer endpoints (list, show, create, update).
+ *
+ * `removed` is true when the merchant has taken the customer off their list,
+ * with `customers.delete()` or on their own screen, and `customers.restore()`
+ * puts them back. It is undefined against an API that predates it.
+ *
+ * `warnings` is only filled on a create: each key is a field that was not
+ * saved (`phone`, `address`) or an action that was not taken (`removed`: the
+ * customer is one the merchant removed, and creating them again did not put
+ * them back), and its value says why. Empty when everything was saved.
+ */
 export class Customer {
   constructor(
     public readonly uuid?: string,
@@ -16,9 +28,14 @@ export class Customer {
     public readonly state?: string,
     public readonly zip?: string,
     public readonly country?: string,
+    public readonly removed?: boolean,
+    public readonly warnings: Record<string, string> = {},
   ) {}
 
-  static fromRaw(data: Raw): Customer {
+  /** `warnings` is the response's top-level `warnings`, if any. */
+  static fromRaw(data: Raw, warnings: Raw = {}): Customer {
+    const removed = data['removed']
+
     return new Customer(
       arrString(data, 'uuid'),
       arrString(data, 'first_name'),
@@ -32,6 +49,12 @@ export class Customer {
       arrString(data, 'state'),
       arrString(data, 'zip'),
       arrString(data, 'country'),
+      removed === null || removed === undefined ? undefined : Boolean(removed),
+      Object.fromEntries(
+        Object.entries(warnings)
+          .filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value))
+          .map(([key, value]) => [key, String(value)]),
+      ),
     )
   }
 }
