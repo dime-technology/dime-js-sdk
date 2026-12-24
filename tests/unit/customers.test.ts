@@ -167,4 +167,72 @@ describe('Customers', () => {
     expect(removed.warnings).toEqual({ removed: 'This customer is on your list as removed.' })
     expect(fresh.warnings).toEqual({})
   })
+  it('sends your own customer id on create and reads it back', async () => {
+    const { client, calls } = fakeClient([
+      { status: 200, body: { data: { ...customerBody, external_id_one: 'CRM-4417' } } },
+    ])
+
+    const customer = await client.customers.create('000010', {
+      first_name: 'Jane',
+      last_name: 'Doe',
+      email: 'jane@example.com',
+      external_id_one: 'CRM-4417',
+    })
+
+    expect(
+      (sentBody(calls) as Record<string, Record<string, unknown>>)['data']?.['external_id_one'],
+    ).toBe('CRM-4417')
+    expect(customer.externalIdOne).toBe('CRM-4417')
+  })
+
+  it('reads a missing or null customer id as undefined', async () => {
+    const { client } = fakeClient([
+      { status: 200, body: { data: customerBody } },
+      { status: 200, body: { data: { ...customerBody, external_id_one: null } } },
+    ])
+
+    expect(
+      (await client.customers.show('000010', { uuid: 'cust-uuid-1' })).externalIdOne,
+    ).toBeUndefined()
+    expect(
+      (await client.customers.show('000010', { uuid: 'cust-uuid-1' })).externalIdOne,
+    ).toBeUndefined()
+  })
+
+  it('sends an explicit null to clear your customer id, rather than dropping it', async () => {
+    const { client, calls } = fakeClient([{ status: 200, body: { data: customerBody } }])
+
+    await client.customers.update(
+      '000010',
+      { uuid: 'cust-uuid-1' },
+      { first_name: 'Jane', city: null, external_id_one: null },
+    )
+
+    const data = (sentBody(calls) as Record<string, Record<string, unknown>>)['data'] ?? {}
+    expect(data).toHaveProperty('external_id_one', null)
+    // Every other null is still dropped.
+    expect(data).not.toHaveProperty('city')
+  })
+
+  it('changes your customer id on update, and leaves it alone when not mentioned', async () => {
+    const { client, calls } = fakeClient([
+      { status: 200, body: { data: { ...customerBody, external_id_one: 'CRM-5001' } } },
+      { status: 200, body: { data: customerBody } },
+    ])
+
+    const changed = await client.customers.update(
+      '000010',
+      { uuid: 'cust-uuid-1' },
+      { external_id_one: 'CRM-5001' },
+    )
+    await client.customers.update('000010', { uuid: 'cust-uuid-1' }, { first_name: 'Jane' })
+
+    expect(
+      (sentBody(calls, 0) as Record<string, Record<string, unknown>>)['data']?.['external_id_one'],
+    ).toBe('CRM-5001')
+    expect(changed.externalIdOne).toBe('CRM-5001')
+    expect(
+      (sentBody(calls, 1) as Record<string, Record<string, unknown>>)['data'],
+    ).not.toHaveProperty('external_id_one')
+  })
 })

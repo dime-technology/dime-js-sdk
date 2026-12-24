@@ -30,6 +30,12 @@ export class Customers extends AbstractResource {
    * `warnings`, including `removed` when the customer is one the merchant took
    * off their list: their details are saved, but they stay removed until
    * `restore()`.
+   *
+   * `external_id_one` is your own system's ID for the customer, up to 100
+   * characters. It belongs to your merchant account alone, and imports match on
+   * it before email or phone. A create only fills it in when the customer has
+   * none yet, so re-posting a customer never renumbers them; use `update()` to
+   * change it. An ID another of your customers already holds is refused.
    */
   async create(sid: string, attributes: Raw): Promise<Customer> {
     const raw = await this.transport.request(
@@ -46,12 +52,20 @@ export class Customers extends AbstractResource {
     )
   }
 
+  /**
+   * Update a customer located by exactly one of `phone`, `email` or `uuid`.
+   *
+   * `external_id_one` replaces your ID for the customer; pass null to clear it.
+   * Unlike every other key, an explicit null `external_id_one` is sent rather
+   * than dropped. Leave the key out to keep the ID as it is.
+   */
   async update(sid: string, filters: Raw, attributes: Raw): Promise<Customer> {
-    const raw = await this.transport.request(
-      'PATCH',
-      'customer/update',
-      this.envelope({ sid, ...attributes }, filters),
-    )
+    const body = this.envelope({ sid, ...attributes }, filters)
+    if ('external_id_one' in attributes && attributes['external_id_one'] === null) {
+      const data = body['data'] as Raw
+      data['external_id_one'] = null
+    }
+    const raw = await this.transport.request('PATCH', 'customer/update', body)
     return Customer.fromRaw((raw['data'] as Raw) ?? {})
   }
 

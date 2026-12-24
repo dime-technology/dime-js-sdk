@@ -13,6 +13,10 @@ type Raw = Record<string, unknown>
  * saved (`phone`, `address`) or an action that was not taken (`removed`: the
  * customer is one the merchant removed, and creating them again did not put
  * them back), and its value says why. Empty when everything was saved.
+ *
+ * `externalIdOne` is the calling merchant's own ID for the customer, or
+ * undefined when they have not given one. Another merchant's ID for the same
+ * person is never returned.
  */
 export class Customer {
   constructor(
@@ -30,6 +34,7 @@ export class Customer {
     public readonly country?: string,
     public readonly removed?: boolean,
     public readonly warnings: Record<string, string> = {},
+    public readonly externalIdOne?: string,
   ) {}
 
   /** `warnings` is the response's top-level `warnings`, if any. */
@@ -55,6 +60,7 @@ export class Customer {
           .filter(([, value]) => ['string', 'number', 'boolean'].includes(typeof value))
           .map(([key, value]) => [key, String(value)]),
       ),
+      arrString(data, 'external_id_one'),
     )
   }
 }
